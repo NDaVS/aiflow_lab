@@ -6,6 +6,8 @@ from airflow import DAG
 from airflow.exceptions import AirflowSkipException
 from airflow.models import Variable
 from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 
 
 def extract_weather_data(**context):
@@ -67,7 +69,21 @@ def transform_weather_data(**context):
 def load_weather_data(**context):
     ti = context['ti']
     data = ti.xcom_pull(task_ids='transform_weather')
+    hook = PostgresHook(postgres_conn_id="weather_postgres")
 
+    hook.run(
+        """
+        INSERT INTO weather
+        (city, temperature, feels_like, humidity)
+        VALUES (%s, %s, %s, %s)
+        """,
+        parameters=(
+            data["city"],
+            data["temperature"],
+            data["feels_like"],
+            data["humidity"],
+        ),
+    )
     return "Data loaded successfully"
 
 
@@ -102,4 +118,10 @@ with DAG(
         python_callable=load_weather_data,
     )
 
-    extract_weather >> transform_weather >> load_weather
+    trigger_arima = TriggerDagRunOperator(
+        task_id=f"trigger_arima_inference",
+        trigger_dag_id="weather_arima_inference_dag",
+        wait_for_completion=False,
+    )
+
+    extract_weather >> transform_weather >> load_weather >> trigger_arima
